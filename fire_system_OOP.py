@@ -33,24 +33,9 @@ class FireDetectionSystem:
 
         self.cap = cv2.VideoCapture(0)
 
-        try:
-            self.ser = serial.Serial(port=self.serial_port, baudrate=self.baud_rate, timeout=1)
-            logger.info(f"Connected to ESP32 on {self.serial_port}")
-        except serial.SerialException as e:
-            logger.error(f"Serial error: {e}")
-            self.ser = None
-
         self.frame_streak = 0
         self.prev_photo_taken = 0
         self.sensor_data = {}
-
-    def read_sensors(self):
-        if self.ser is not None:
-            try:
-                line = self.ser.readline().decode('utf-8').strip()
-                self.sensor_data = json.loads(line)
-            except json.JSONDecodeError as e:
-                logger.warning(f"Bad JSON from serial: {e}")
 
     def run_models(self, frame):
         cls_result = self.classify_model(frame, verbose=False)
@@ -106,7 +91,6 @@ class FireDetectionSystem:
                 logger.error("Failed to read frame")
                 break
 
-            self.read_sensors()
             cls_label, cls_conf, boxes_drawn = self.run_models(frame)
             self.handle_detection(frame, cls_label, cls_conf, boxes_drawn)
 
