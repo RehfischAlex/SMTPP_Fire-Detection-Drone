@@ -4,24 +4,26 @@ import serial
 import json
 import time
 import os
-from comms import client, publish_alert, publish_image
+from comms import MQTTCommsManager
 import logging
+import config
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 class FireDetectionSystem:
     def __init__(self):
-        self.classify_model_path = r"runs/classify/fire_detector_v15/weights/best.pt"
-        self.detection_model_path = r"runs/detect/fire_detector_detect_v1/weights/best.pt"
-        self.serial_port = ""
-        self.baud_rate = 115200
-        self.photo_save_dir = "fire_photos"
-        self.current_photo_dir = "current_frame"
-        self.photo_cooldown = 15
-        self.detect_conf = 0.60
-        self.classify_conf = 0.90
-        self.FRAMES_REQUIRED = 3
+        self.classify_model_path  = config.CLASSIFY_MODEL_PATH
+        self.detection_model_path = config.DETECT_MODEL_PATH
+        self.photo_save_dir       = config.PHOTO_SAVE_DIR
+        self.current_photo_dir    = config.CURRENT_PHOTO_DIR
+        self.photo_cooldown       = config.PHOTO_COOLDOWN
+        self.detect_conf          = config.DETECT_CONF
+        self.classify_conf        = config.CLASSIFY_CONF
+        self.FRAMES_REQUIRED      = config.FRAMES_REQUIRED
+
+        self.comms = MQTTCommsManager()
+        self.comms.connect()
 
         self.classify_model = YOLO(self.classify_model_path)
         self.detect_model = YOLO(self.detection_model_path)
@@ -82,8 +84,8 @@ class FireDetectionSystem:
                 cv2.imwrite(filename, frame, [cv2.IMWRITE_JPEG_QUALITY, 60])
                 self.prev_photo_taken = time.time()
                 logger.info(f"Image saved to {self.photo_save_dir}, cooldown 15 seconds")
-                publish_alert(client, "FIRE_DETECTED", cls_conf, self.sensor_data)
-                publish_image(client, filename)
+                self.comms.publish_alert("FIRE_DETECTED", cls_conf, self.sensor_data)
+                self.comms.publish_image(filename)
 
         elif cls_label == "fire" and cls_conf > self.classify_conf:
             status = f"POSSIBLE FIRE — {cls_conf:.1%}"
@@ -118,8 +120,8 @@ class FireDetectionSystem:
                 cv2.imwrite(filename2, frame, [cv2.IMWRITE_JPEG_QUALITY, 60])
                 self.prev_photo_taken = time.time()
                 logger.info(f"Image saved to {self.current_photo_dir}")
-                publish_alert(client, "MANUAL_CAPTURE", cls_conf, self.sensor_data)
-                publish_image(client, filename2)
+                self.comms.publish_alert("MANUAL_CAPTURE", cls_conf, self.sensor_data)
+                self.comms.publish_image(filename2)
 
             if key == ord('c'):
                 for f in os.listdir(self.photo_save_dir):

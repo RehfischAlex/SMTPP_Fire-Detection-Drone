@@ -1,10 +1,11 @@
 from fire_system_OOP import FireDetectionSystem
+import config
 
 class FusionSystem(FireDetectionSystem):
     def __init__(self):
         super().__init__()  # runs FireDetectionSystem's __init__
-        self.ir_threshold = 1000
-        self.temp_threshold = 40
+        self.ir_threshold   = config.IR_THRESHOLD
+        self.temp_threshold = config.TEMP_THRESHOLD
 
     def handle_detection(self, frame, cls_label, cls_conf, boxes_drawn):
         ir_triggered = self.sensor_data.get("ir", 0) > self.ir_threshold

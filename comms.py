@@ -1,109 +1,124 @@
 import time
 import base64
+import json
+import logging
 import serial
 from paho.mqtt import client as mqtt_client
 
-BROKER = "broker.hivemq.com"
-PORT = 1883
-TOPIC_SENSORS = "fire/sensors/smtpp"
-TOPIC_IMAGE = "fire/image/smtpp"
-TOPIC_ALERT = "fire/alert/smtpp"
-TOPIC_GIMBAL = "fire/gimbal/smtpp"
+import config
 
-SERIAL_PORT = "/dev/ttyUSB0"  # update for Pi
-BAUD_RATE = 115200
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
 
-FIRST_RECONNECT_DELAY = 1
-RECONNECT_RATE = 2
-MAX_RECONNECT_COUNT = 12
-MAX_RECONNECT_DELAY = 60
 
-ser = None
+class MQTTCommsManager:
 
-def on_connect(client, userdata, flags, reason_code, properties):
-    if reason_code == 0:
-        print("Connected to broker")
-        client.subscribe(TOPIC_GIMBAL)
-        print(f"Subscribed to {TOPIC_GIMBAL}")
-    else:
-        print(f"Failed to connect, code {reason_code}")
+    def __init__(self, serial_port: str = None):
+        self._serial_port = serial_port or config.SERIAL_PORT
+        self.ser: serial.Serial = None
+        self._client = mqtt_client.Client(mqtt_client.CallbackAPIVersion.VERSION2)
+        self._client.on_connect    = self._on_connect
+        self._client.on_disconnect = self._on_disconnect
+        self._client.on_message    = self._on_message
 
-def on_disconnect(client, userdata, flags, reason_code, properties):
-    print(f"Disconnected: {reason_code}")
-    reconnect_count, reconnect_delay = 0, FIRST_RECONNECT_DELAY
-    while reconnect_count < MAX_RECONNECT_COUNT:
-        time.sleep(reconnect_delay)
+    #  Connection 
+
+    def connect(self):
+        self._client.connect(config.BROKER, config.PORT)
+        self._client.loop_start()
+
+    def disconnect(self):
+        self._client.disconnect()
+        self._client.loop_stop()
+
+    def connect_serial(self):
         try:
-            client.reconnect()
-            print("Reconnected")
-            return
-        except Exception as e:
-            print(f"Reconnect failed: {e}")
-        reconnect_delay = min(reconnect_delay * RECONNECT_RATE, MAX_RECONNECT_DELAY)
-        reconnect_count += 1
-    print("Reconnect failed, giving up")
+            self.ser = serial.Serial(self._serial_port, config.BAUD_RATE, timeout=1)
+            logger.info(f"Connected to ESP32 on {self._serial_port}")
+        except serial.SerialException as e:
+            logger.warning(f"Serial connection failed: {e}")
 
-def on_message(client, userdata, msg):
-    if msg.topic == TOPIC_GIMBAL and ser:
-        cmd = msg.payload.decode()
-        ser.write(cmd.encode())
-        print(f"Gimbal command forwarded: {cmd}")
+    #  MQTT Callbacks 
 
-def publish_sensors(client, sensor_data):
-    result = client.publish(TOPIC_SENSORS, sensor_data)
-    if result[0] == 0:
-        print(f"Sensors published")
-    else:
-        print("Sensor publish failed")
+    def _on_connect(self, client, userdata, flags, reason_code, properties):
+        if reason_code == 0:
+            logger.info("Connected to MQTT broker")
+            client.subscribe(config.TOPIC_GIMBAL)
+            logger.info(f"Subscribed to {config.TOPIC_GIMBAL}")
+        else:
+            logger.error(f"Failed to connect, code {reason_code}")
 
-def publish_image(client, image_path):
-    with open(image_path, "rb") as f:
-        encoded = base64.b64encode(f.read()).decode()
-    result = client.publish(TOPIC_IMAGE, encoded)
-    if result[0] == 0:
-        print(f"Image published")
-    else:
-        print("Image publish failed")
+    def _on_disconnect(self, client, userdata, flags, reason_code, properties):
+        logger.warning(f"Disconnected: {reason_code}")
+        reconnect_count, reconnect_delay = 0, config.FIRST_RECONNECT_DELAY
+        while reconnect_count < config.MAX_RECONNECT_COUNT:
+            time.sleep(reconnect_delay)
+            try:
+                client.reconnect()
+                logger.info("Reconnected to MQTT broker")
+                return
+            except Exception as e:
+                logger.error(f"Reconnect attempt {reconnect_count + 1} failed: {e}")
+            reconnect_delay = min(reconnect_delay * config.RECONNECT_RATE, config.MAX_RECONNECT_DELAY)
+            reconnect_count += 1
+        logger.error("Max reconnect attempts reached, giving up")
 
-def publish_alert(client, status, confidence, sensor_data):
-    import json
-    payload = json.dumps({
-        "status": status,
-        "confidence": confidence,
-        "timestamp": int(time.time()),
-        "sensor_data": sensor_data
-    })
-    result = client.publish(TOPIC_ALERT, payload)
-    if result[0] == 0:
-        print(f"Alert published: {status}")
-    else:
-        print("Alert publish failed")
+    def _on_message(self, client, userdata, msg):
+        if msg.topic == config.TOPIC_GIMBAL and self.ser:
+            cmd = msg.payload.decode()
+            self.ser.write(cmd.encode())
+            logger.info(f"Gimbal command forwarded: {cmd}")
 
-ser = None
+    # Publishing Methods 
 
-client = mqtt_client.Client(mqtt_client.CallbackAPIVersion.VERSION2)
-client.on_connect = on_connect
-client.on_disconnect = on_disconnect
-client.on_message = on_message
-client.connect(BROKER, PORT)
-client.loop_start()
+    def publish_sensors(self, sensor_data: str):
+        result = self._client.publish(config.TOPIC_SENSORS, sensor_data)
+        if result[0] == 0:
+            logger.info("Sensors published")
+        else:
+            logger.error("Sensor publish failed")
 
-def run():
-    global ser
-    try:
-        ser = serial.Serial(SERIAL_PORT, BAUD_RATE, timeout=1)
-        print(f"Serial connected on {SERIAL_PORT}")
-    except:
-        print("No serial connection")
+    def publish_image(self, image_path: str):
+        with open(image_path, "rb") as f:
+            encoded = base64.b64encode(f.read()).decode()
+        result = self._client.publish(config.TOPIC_IMAGE, encoded)
+        if result[0] == 0:
+            logger.info("Image published")
+        else:
+            logger.error("Image publish failed")
 
-    try:
-        while True:
-            time.sleep(1)
-    except KeyboardInterrupt:
-        print("Shutting down")
-    finally:
-        client.disconnect()
-        client.loop_stop()
+    def publish_alert(self, status: str, confidence: float, sensor_data: dict):
+        payload = json.dumps({
+            "status":      status,
+            "confidence":  confidence,
+            "timestamp":   int(time.time()),
+            "sensor_data": sensor_data,
+        })
+        result = self._client.publish(config.TOPIC_ALERT, payload)
+        if result[0] == 0:
+            logger.info(f"Alert published: {status}")
+        else:
+            logger.error("Alert publish failed")
 
-if __name__ == '__main__':
-    run()
+    def send_gimbal(self, cmd: str):
+        self._client.publish(config.TOPIC_GIMBAL, cmd)
+        logger.info(f"Gimbal command sent: {cmd}")
+
+    #  Main Loop 
+    def run(self):
+        self.connect_serial()
+        self.connect()
+        try:
+            while True:
+                time.sleep(1)
+        except KeyboardInterrupt:
+            logger.info("Shutting down MQTTCommsManager")
+        finally:
+            self.disconnect()
+            if self.ser:
+                self.ser.close()
+
+
+if __name__ == "__main__":
+    manager = MQTTCommsManager()
+    manager.run()
