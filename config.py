@@ -9,6 +9,7 @@ TOPIC_SENSORS = "fire/sensors/smtpp"
 TOPIC_IMAGE = "fire/image/smtpp"
 TOPIC_ALERT = "fire/alert/smtpp"
 TOPIC_GIMBAL = "fire/gimbal/smtpp"
+TOPIC_CAPTURE = "fire/capture/smtpp"
 
 #Serial
 SERIAL_PORT = "/dev/ttyUSB0"  # update for Pi

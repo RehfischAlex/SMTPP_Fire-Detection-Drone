@@ -1,5 +1,8 @@
 import cv2
-from picamera2 import Picamera2
+try:
+    from picamera2 import Picamera2
+except ImportError:
+    Picamera2 = None
 from ultralytics import YOLO
 import time
 import os
@@ -25,6 +28,7 @@ class FireDetectionSystem:
         self.comms.connect()
         self.comms.connect_serial()
         self.comms.start_serial_reader()
+        self.comms.set_capture_callback(self.capture_and_publish)
 
         self.classify_model = YOLO(self.classify_model_path)
         self.detect_model   = YOLO(self.detection_model_path)
@@ -85,6 +89,14 @@ class FireDetectionSystem:
         cv2.rectangle(frame, (10, 10), (450, 60), (0, 0, 0), -1)
         cv2.putText(frame, status, (15, 45),
                     cv2.FONT_HERSHEY_SIMPLEX, 1.0, status_colour, 2)
+
+    def capture_and_publish(self):
+        frame = self.cap.capture_array()
+        if frame is not None:
+            filename = os.path.join(self.current_photo_dir, f"capture_{int(time.time())}.jpg")
+            cv2.imwrite(filename, frame, [cv2.IMWRITE_JPEG_QUALITY, 60])
+            self.comms.publish_image(filename)
+            logger.info(f"Manual capture saved and published: {filename}")
 
     def run(self):
         while True:

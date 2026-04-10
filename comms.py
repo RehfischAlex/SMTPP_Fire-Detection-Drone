@@ -17,6 +17,7 @@ class MQTTCommsManager:
     def __init__(self, serial_port: str = None):
         self._serial_port = serial_port or config.SERIAL_PORT
         self.ser: serial.Serial = None
+        self._capture_callback = None
         self._client = mqtt_client.Client(mqtt_client.CallbackAPIVersion.VERSION2)
         self._client.on_connect    = self._on_connect
         self._client.on_disconnect = self._on_disconnect
@@ -53,13 +54,17 @@ class MQTTCommsManager:
         t = threading.Thread(target=_read, daemon=True)
         t.start()
 
+    def set_capture_callback(self, fn):
+        self._capture_callback = fn
+
     #  MQTT Callbacks
 
     def _on_connect(self, client, userdata, flags, reason_code, properties):
         if reason_code == 0:
             logger.info("Connected to MQTT broker")
             client.subscribe(config.TOPIC_GIMBAL)
-            logger.info(f"Subscribed to {config.TOPIC_GIMBAL}")
+            client.subscribe(config.TOPIC_CAPTURE)
+            logger.info(f"Subscribed to {config.TOPIC_GIMBAL} and {config.TOPIC_CAPTURE}")
         else:
             logger.error(f"Failed to connect, code {reason_code}")
 
@@ -83,6 +88,10 @@ class MQTTCommsManager:
             cmd = msg.payload.decode()
             self.ser.write(cmd.encode())
             logger.info(f"Gimbal command forwarded: {cmd}")
+        elif msg.topic == config.TOPIC_CAPTURE:
+            logger.info("Capture trigger received")
+            if self._capture_callback:
+                self._capture_callback()
 
     #  Publishing Methods
 
