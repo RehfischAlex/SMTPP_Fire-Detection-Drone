@@ -1,7 +1,6 @@
 import cv2
+from picamera2 import Picamera2
 from ultralytics import YOLO
-import serial
-import json
 import time
 import os
 from comms import MQTTCommsManager
@@ -24,23 +23,27 @@ class FireDetectionSystem:
 
         self.comms = MQTTCommsManager()
         self.comms.connect()
+        self.comms.connect_serial()
+        self.comms.start_serial_reader()
 
         self.classify_model = YOLO(self.classify_model_path)
-        self.detect_model = YOLO(self.detection_model_path)
+        self.detect_model   = YOLO(self.detection_model_path)
 
         os.makedirs(self.photo_save_dir, exist_ok=True)
         os.makedirs(self.current_photo_dir, exist_ok=True)
 
-        self.cap = cv2.VideoCapture(0)
+        self.cap = Picamera2()
+        self.cap.configure(self.cap.create_preview_configuration(main={"format": "RGB888", "size": (640, 480)}))
+        self.cap.start()
 
-        self.frame_streak = 0
+        self.frame_streak     = 0
         self.prev_photo_taken = 0
-        self.sensor_data = {}
+        self.sensor_data      = {}
 
     def run_models(self, frame):
         cls_result = self.classify_model(frame, verbose=False)
-        cls_label = cls_result[0].names[cls_result[0].probs.top1]
-        cls_conf = cls_result[0].probs.top1conf.item()
+        cls_label  = cls_result[0].names[cls_result[0].probs.top1]
+        cls_conf   = cls_result[0].probs.top1conf.item()
 
         det_results = self.detect_model(frame, verbose=False)
         boxes_drawn = 0
@@ -56,13 +59,16 @@ class FireDetectionSystem:
         return cls_label, cls_conf, boxes_drawn
 
     def handle_detection(self, frame, cls_label, cls_conf, boxes_drawn):
+        status        = f"SAFE — {cls_conf:.1%}"
+        status_colour = (0, 255, 0)
+
         if cls_label == "fire" and cls_conf > self.classify_conf and boxes_drawn > 0:
             self.frame_streak += 1
         else:
             self.frame_streak = 0
 
         if self.frame_streak >= self.FRAMES_REQUIRED:
-            status = f"FIRE DETECTED — {cls_conf:.1%}"
+            status        = f"FIRE DETECTED — {cls_conf:.1%}"
             status_colour = (0, 0, 255)
             if time.time() - self.prev_photo_taken > self.photo_cooldown:
                 filename = os.path.join(self.photo_save_dir, f"fire_{int(time.time())}.jpg")
@@ -73,53 +79,24 @@ class FireDetectionSystem:
                 self.comms.publish_image(filename)
 
         elif cls_label == "fire" and cls_conf > self.classify_conf:
-            status = f"POSSIBLE FIRE — {cls_conf:.1%}"
+            status        = f"POSSIBLE FIRE — {cls_conf:.1%}"
             status_colour = (0, 165, 255)
-        else:
-            status = f"SAFE — {cls_conf:.1%}"
-            status_colour = (0, 255, 0)
 
         cv2.rectangle(frame, (10, 10), (450, 60), (0, 0, 0), -1)
         cv2.putText(frame, status, (15, 45),
                     cv2.FONT_HERSHEY_SIMPLEX, 1.0, status_colour, 2)
-        cv2.imshow("Fire Detection - Live Test", frame)
 
     def run(self):
         while True:
-            ret, frame = self.cap.read()
-            if not ret:
+            frame = self.cap.capture_array()
+            if frame is None:
                 logger.error("Failed to read frame")
                 break
 
             cls_label, cls_conf, boxes_drawn = self.run_models(frame)
             self.handle_detection(frame, cls_label, cls_conf, boxes_drawn)
 
-            key = cv2.waitKey(1) & 0xFF
-
-            if key == ord('q'):
-                break
-
-            if key == ord('p'):
-                filename2 = os.path.join(self.current_photo_dir, f"current_frame_{int(time.time())}.jpg")
-                cv2.imwrite(filename2, frame, [cv2.IMWRITE_JPEG_QUALITY, 60])
-                self.prev_photo_taken = time.time()
-                logger.info(f"Image saved to {self.current_photo_dir}")
-                self.comms.publish_alert("MANUAL_CAPTURE", cls_conf, self.sensor_data)
-                self.comms.publish_image(filename2)
-
-            if key == ord('c'):
-                for f in os.listdir(self.photo_save_dir):
-                    fp = os.path.join(self.photo_save_dir, f)
-                    if os.path.isfile(fp):
-                        os.remove(fp)
-                for f in os.listdir(self.current_photo_dir):
-                    fp = os.path.join(self.current_photo_dir, f)
-                    if os.path.isfile(fp):
-                        os.remove(fp)
-                logger.info("Fire folder cleared")
-
-        self.cap.release()
-        cv2.destroyAllWindows()
+        self.cap.stop()
 
 if __name__ == "__main__":
     system = FireDetectionSystem()

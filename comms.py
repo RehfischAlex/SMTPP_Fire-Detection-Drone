@@ -2,6 +2,7 @@ import time
 import base64
 import json
 import logging
+import threading
 import serial
 from paho.mqtt import client as mqtt_client
 
@@ -21,7 +22,7 @@ class MQTTCommsManager:
         self._client.on_disconnect = self._on_disconnect
         self._client.on_message    = self._on_message
 
-    #  Connection 
+    #  Connection
 
     def connect(self):
         self._client.connect(config.BROKER, config.PORT)
@@ -38,7 +39,21 @@ class MQTTCommsManager:
         except serial.SerialException as e:
             logger.warning(f"Serial connection failed: {e}")
 
-    #  MQTT Callbacks 
+    def start_serial_reader(self):
+        def _read():
+            while True:
+                try:
+                    if self.ser and self.ser.in_waiting:
+                        line = self.ser.readline().decode('utf-8').strip()
+                        if line.startswith('{'):
+                            self.publish_sensors(line)
+                except Exception as e:
+                    logger.warning(f"Serial read error: {e}")
+                    time.sleep(1)
+        t = threading.Thread(target=_read, daemon=True)
+        t.start()
+
+    #  MQTT Callbacks
 
     def _on_connect(self, client, userdata, flags, reason_code, properties):
         if reason_code == 0:
@@ -69,7 +84,7 @@ class MQTTCommsManager:
             self.ser.write(cmd.encode())
             logger.info(f"Gimbal command forwarded: {cmd}")
 
-    # Publishing Methods 
+    #  Publishing Methods
 
     def publish_sensors(self, sensor_data: str):
         result = self._client.publish(config.TOPIC_SENSORS, sensor_data)
@@ -104,9 +119,11 @@ class MQTTCommsManager:
         self._client.publish(config.TOPIC_GIMBAL, cmd)
         logger.info(f"Gimbal command sent: {cmd}")
 
-    #  Main Loop 
+    #  Main Loop
+
     def run(self):
         self.connect_serial()
+        self.start_serial_reader()
         self.connect()
         try:
             while True:
