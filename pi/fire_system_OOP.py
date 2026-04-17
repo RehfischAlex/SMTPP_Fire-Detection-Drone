@@ -1,11 +1,12 @@
 import cv2
+import os
+import time
+import numpy as np
 try:
     from picamera2 import Picamera2
 except ImportError:
     Picamera2 = None
 from ultralytics import YOLO
-import time
-import os
 from comms import MQTTCommsManager
 import logging
 import config
@@ -30,19 +31,40 @@ class FireDetectionSystem:
         self.comms.start_serial_reader()
         self.comms.set_capture_callback(self.capture_and_publish)
 
-        self.classify_model = YOLO(self.classify_model_path)
-        self.detect_model   = YOLO(self.detection_model_path)
-
         os.makedirs(self.photo_save_dir, exist_ok=True)
         os.makedirs(self.current_photo_dir, exist_ok=True)
 
-        self.cap = Picamera2()
-        self.cap.configure(self.cap.create_preview_configuration(main={"format": "RGB888", "size": (640, 480)}))
-        self.cap.start()
+        self.cap = None
+        if Picamera2 is None:
+            logger.error("Picamera2 not installed — running without camera, YOLO disabled")
+            self.classify_model = None
+            self.detect_model   = None
+        else:
+            try:
+                self.cap = Picamera2()
+                self.cap.configure(
+                    self.cap.create_preview_configuration(
+                        main={"format": "RGB888", "size": (640, 480)}
+                    )
+                )
+                self.cap.start()
+                time.sleep(2)
+                self.cap.set_controls({
+                    "AwbEnable": True,
+                    "AeEnable": True
+                })
+                self.classify_model = YOLO(self.classify_model_path)
+                self.detect_model   = YOLO(self.detection_model_path)
+            except Exception as e:
+                logger.error(f"Camera init failed: {e} — running without camera, YOLO disabled")
+                self.cap            = None
+                self.classify_model = None
+                self.detect_model   = None
 
-        self.frame_streak     = 0
-        self.prev_photo_taken = 0
-        self.sensor_data      = {}
+        self.frame_streak       = 0
+        self.prev_photo_taken   = 0
+        self.sensor_data        = {}
+        self._capture_requested = False
 
     def run_models(self, frame):
         cls_result = self.classify_model(frame, verbose=False)
@@ -63,52 +85,61 @@ class FireDetectionSystem:
         return cls_label, cls_conf, boxes_drawn
 
     def handle_detection(self, frame, cls_label, cls_conf, boxes_drawn):
-        status        = f"SAFE — {cls_conf:.1%}"
-        status_colour = (0, 255, 0)
-
         if cls_label == "fire" and cls_conf > self.classify_conf and boxes_drawn > 0:
             self.frame_streak += 1
         else:
             self.frame_streak = 0
 
         if self.frame_streak >= self.FRAMES_REQUIRED:
-            status        = f"FIRE DETECTED — {cls_conf:.1%}"
-            status_colour = (0, 0, 255)
             if time.time() - self.prev_photo_taken > self.photo_cooldown:
                 filename = os.path.join(self.photo_save_dir, f"fire_{int(time.time())}.jpg")
                 cv2.imwrite(filename, frame, [cv2.IMWRITE_JPEG_QUALITY, 60])
                 self.prev_photo_taken = time.time()
-                logger.info(f"Image saved to {self.photo_save_dir}, cooldown 15 seconds")
+                logger.info(f"Fire image saved: {filename}")
                 self.comms.publish_alert("FIRE_DETECTED", cls_conf, self.sensor_data)
                 self.comms.publish_image(filename)
 
         elif cls_label == "fire" and cls_conf > self.classify_conf:
-            status        = f"POSSIBLE FIRE — {cls_conf:.1%}"
-            status_colour = (0, 165, 255)
-
-        cv2.rectangle(frame, (10, 10), (450, 60), (0, 0, 0), -1)
-        cv2.putText(frame, status, (15, 45),
-                    cv2.FONT_HERSHEY_SIMPLEX, 1.0, status_colour, 2)
+            logger.info(f"Possible fire — {cls_conf:.1%}")
 
     def capture_and_publish(self):
-        frame = self.cap.capture_array()
-        if frame is not None:
-            filename = os.path.join(self.current_photo_dir, f"capture_{int(time.time())}.jpg")
-            cv2.imwrite(filename, frame, [cv2.IMWRITE_JPEG_QUALITY, 60])
-            self.comms.publish_image(filename)
-            logger.info(f"Manual capture saved and published: {filename}")
+        self._capture_requested = True
+        logger.info("Capture requested via MQTT")
 
     def run(self):
-        while True:
-            frame = self.cap.capture_array()
-            if frame is None:
-                logger.error("Failed to read frame")
-                break
+        try:
+            while True:
+                if self.cap is not None:
+                    try:
+                        frame = self.cap.capture_array()
+                        frame = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
+                    except Exception as e:
+                        logger.error(f"Frame capture failed: {e}")
+                        time.sleep(0.5)
+                        continue
 
-            cls_label, cls_conf, boxes_drawn = self.run_models(frame)
-            self.handle_detection(frame, cls_label, cls_conf, boxes_drawn)
+                    cls_label, cls_conf, boxes_drawn = self.run_models(frame)
+                    self.handle_detection(frame, cls_label, cls_conf, boxes_drawn)
+                else:
+                    frame = np.zeros((480, 640, 3), dtype=np.uint8)
+                    time.sleep(0.1)
 
-        self.cap.stop()
+                if self._capture_requested:
+                    self._capture_requested = False
+                    if self.cap is not None:
+                        filename = os.path.join(self.current_photo_dir, f"capture_{int(time.time())}.jpg")
+                        cv2.imwrite(filename, frame, [cv2.IMWRITE_JPEG_QUALITY, 60])
+                        self.comms.publish_image(filename)
+                        logger.info(f"Manual capture saved and published: {filename}")
+                    else:
+                        logger.warning("Capture requested but no camera available")
+
+        except KeyboardInterrupt:
+            logger.info("Shutting down")
+        finally:
+            if self.cap is not None:
+                self.cap.stop()
+                logger.info("Camera released")
 
 if __name__ == "__main__":
     system = FireDetectionSystem()

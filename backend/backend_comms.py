@@ -126,6 +126,7 @@ class BackendCommsManager:
         try:
             while True:
                 cmd = input().strip().lower()
+                print(repr(cmd))
                 if cmd == 'q':
                     break
                 elif cmd in ('w', 'a', 's', 'd'):
