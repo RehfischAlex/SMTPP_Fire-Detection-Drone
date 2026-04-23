@@ -13,15 +13,17 @@ import threading
 import config
 import queue
 from pydantic import BaseModel, ValidationError
+from transitions import Machine
+from typing import Optional
  
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
  
 class SensorReading(BaseModel):
     ir:      float = 0.0
-    temp:    float = 0.0
-    lat:     float = 0.0
-    lng:     float = 0.0
+    temp:    Optional[float] = None
+    lat:     Optional[float] = None
+    lng:     Optional[float] = None
     servo_x: float = 0.0
     servo_y: float = 0.0
  
@@ -36,15 +38,30 @@ class FireDetectionSystem:
         self.classify_conf        = config.CLASSIFY_CONF
         self.FRAMES_REQUIRED      = config.FRAMES_REQUIRED
         self._sensor_lock         = threading.Lock()
-        self._capture_queue = queue.Queue()
+        self._capture_queue       = queue.Queue()
+        self._heartbeat           = time.time()
+        self._watchdog_timeout    = config.WATCHDOG_TIMEOUT
  
         self.sensor_data          = {}
+ 
+        self.states = ['init', 'scanning', 'possible_fire', 'fire_detected', 'alerting', 'fault']
+ 
+        self.machine = Machine(model=self, states=self.states, initial='init')
+ 
+        self.machine.add_transition('start', 'init', 'scanning')
+        self.machine.add_transition('fire_seen', 'scanning', 'possible_fire')
+        self.machine.add_transition('streak_hit', 'possible_fire', 'fire_detected')
+        self.machine.add_transition('streak_reset', 'possible_fire', 'scanning')
+        self.machine.add_transition('alert_sent', 'fire_detected', 'alerting')
+        self.machine.add_transition('cooldown_passed', 'alerting', 'scanning')
+        self.machine.add_transition('fault',    '*',    'fault')
+        self.machine.add_transition('recover',  'fault',    'scanning')
  
         self.comms = MQTTCommsManager()
         self.comms.connect()
         self.comms.connect_serial()
         self.comms.start_serial_reader()
-        self.comms.set_capture_callback(self.capture_and_publish)
+        self.comms.set_capture_callback(self.capture)
         self.comms.set_sensor_callback(self._update_sensors)
  
         os.makedirs(self.photo_save_dir, exist_ok=True)
@@ -79,7 +96,32 @@ class FireDetectionSystem:
  
         self.frame_streak       = 0
         self.prev_photo_taken   = 0
-       
+        self.ir_correction = np.array([[0.55, 0.0, 0.0],
+                                      [0.0, 1.0, 0.0],
+                                      [0.0, 0.0, 0.85]], dtype=np.float32)
+ 
+        self.start()
+   
+    def on_enter_scanning(self):
+        logger.info("State: SCANNING")
+ 
+    def on_enter_possible_fire(self):
+        logger.info("State: POSSIBLE FIRE")
+   
+    def on_enter_fire_detected(self):
+        logger.info("State: FIRE DETECTED")
+   
+    def on_enter_alerting(self):
+        logger.info("State: ALERTING")
+        self.prev_photo_taken = time.time()
+ 
+    def on_enter_fault(self):
+        logger.error("State: FAULT")
+
+    def correct_ir(self, frame):
+        corrected = cv2.transform(frame, self.ir_correction)
+        return np.clip(corrected, 0, 255).astype(np.uint8)
+ 
     def run_models(self, frame):
         cls_result = self.classify_model(frame, verbose=False)
         cls_label  = cls_result[0].names[cls_result[0].probs.top1]
@@ -101,10 +143,18 @@ class FireDetectionSystem:
     def handle_detection(self, frame, cls_label, cls_conf, boxes_drawn):
         if cls_label == "fire" and cls_conf > self.classify_conf and boxes_drawn > 0:
             self.frame_streak += 1
+            if self.state == 'scanning':
+                self.fire_seen()
+                return
         else:
+            if self.state == 'possible_fire':
+                self.streak_reset()
             self.frame_streak = 0
+       
+        if self.state == 'possible_fire' and self.frame_streak >= self.FRAMES_REQUIRED:
+            self.streak_hit()
  
-        if self.frame_streak >= self.FRAMES_REQUIRED:
+        if self.state == 'fire_detected':
             if time.time() - self.prev_photo_taken > self.photo_cooldown:
                 filename = os.path.join(self.photo_save_dir, f"fire_{int(time.time())}.jpg")
                 cv2.imwrite(filename, frame, [cv2.IMWRITE_JPEG_QUALITY, 60])
@@ -114,11 +164,24 @@ class FireDetectionSystem:
                     data = dict(self.sensor_data)
                 self.comms.publish_alert("FIRE_DETECTED", cls_conf, data)
                 self.comms.publish_image(filename)
+                self.alert_sent()
+       
+        if self.state == 'alerting':
+            if time.time() - self.prev_photo_taken > self.photo_cooldown:
+                self.cooldown_passed()
+   
+    def _start_watchdog(self):
+        def _watchdog():
+            while True:
+                time.sleep(1)
+                if time.time() - self._heartbeat > self._watchdog_timeout:
+                    logger.error("Watchdog timeout — no heartbeat received")
+                    if self.state != 'fault':
+                        self.fault()
+        t = threading.Thread(target=_watchdog, daemon=True)
+        t.start()
  
-        elif cls_label == "fire" and cls_conf > self.classify_conf:
-            logger.info(f"Possible fire — {cls_conf:.1%}")
- 
-    def capture_and_publish(self):
+    def capture(self):
         self._capture_queue.put(True)
         logger.info("Capture requested via MQTT")
  
@@ -131,14 +194,18 @@ class FireDetectionSystem:
             logger.error(f"Invalid sensor data received: {e}")
  
     def run(self):
+        self._start_watchdog()
         try:
             while True:
                 if self.cap is not None:
                     try:
                         frame = self.cap.capture_array()
-                        frame = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
+                        frame = self.correct_ir(frame)
+                        ## frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                     except Exception as e:
                         logger.error(f"Frame capture failed: {e}")
+                        self.fault()
+                        self._heartbeat = time.time()
                         time.sleep(0.5)
                         continue
  
@@ -157,6 +224,8 @@ class FireDetectionSystem:
                         logger.info(f"Manual capture saved and published: {filename}")
                     else:
                         logger.warning("Capture requested but no camera available")
+ 
+                self._heartbeat = time.time()
                 time.sleep(0.1)
  
         except KeyboardInterrupt:

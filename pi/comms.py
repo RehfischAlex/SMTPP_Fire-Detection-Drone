@@ -23,6 +23,7 @@ class MQTTCommsManager:
         self._client.on_connect    = self._on_connect
         self._client.on_disconnect = self._on_disconnect
         self._client.on_message    = self._on_message
+        self._stop_serial = threading.Event()
  
     #  Connection
  
@@ -31,6 +32,7 @@ class MQTTCommsManager:
         self._client.loop_start()
  
     def disconnect(self):
+        self._stop_serial.set()
         self._client.disconnect()
         self._client.loop_stop()
  
@@ -43,7 +45,7 @@ class MQTTCommsManager:
  
     def start_serial_reader(self):
         def _read():
-            while True:
+            while not self._stop_serial.is_set():
                 try:
                     if self.ser and self.ser.in_waiting:
                         line = self.ser.readline().decode('utf-8').strip()
