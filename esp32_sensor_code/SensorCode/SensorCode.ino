@@ -7,30 +7,22 @@
 //  CONFIG
 
 namespace Config {
-    // Serial
-    constexpr uint32_t BAUD_RATE     = 115200;
-
-    // GPS
-    constexpr uint32_t GPS_BAUD      = 9600;
-    constexpr uint8_t  GPS_RX_PIN    = 16;
-    constexpr uint8_t  GPS_TX_PIN    = 17;
-
-    // IR
-    constexpr uint8_t  IR_PIN        = 34;
-
-    // Temp (DHT11)
-    constexpr uint8_t  TEMP_PIN      = 4;
-
-    // Servos
-    constexpr uint8_t  SERVO_X_PIN   = 18;
-    constexpr uint8_t  SERVO_Y_PIN   = 19;
-    constexpr uint8_t  SERVO_MIN     = 0;
-    constexpr uint8_t  SERVO_MAX     = 180;
-    constexpr uint8_t  SERVO_HOME    = 90;
-    constexpr uint8_t  SERVO_STEP    = 5;
-
-    // Telemetry
+    constexpr uint32_t BAUD_RATE             = 115200;
+    constexpr uint32_t GPS_BAUD              = 9600;
+    constexpr uint8_t  GPS_RX_PIN            = 16;
+    constexpr uint8_t  GPS_TX_PIN            = 17;
+    constexpr uint8_t  IR_PIN                = 34;
+    constexpr uint8_t  TEMP_PIN              = 4;
+    constexpr uint8_t  SERVO_X_PIN           = 18;
+    constexpr uint8_t  SERVO_Y_PIN           = 19;
+    constexpr uint8_t  SERVO_MIN             = 0;
+    constexpr uint8_t  SERVO_MAX             = 180;
+    constexpr uint8_t  SERVO_HOME            = 90;
+    constexpr uint8_t  SERVO_STEP            = 5;
     constexpr uint16_t TELEMETRY_INTERVAL_MS = 1500;
+    constexpr uint8_t  IR_SAMPLES            = 5;
+    constexpr uint8_t  GPS_MIN_CHARS         = 50;
+    constexpr uint8_t  CMD_BUFFER_SIZE       = 16;   // fixed serial command buffer
 }
 
 //  GPS MANAGER
@@ -63,12 +55,15 @@ private:
     bool           _wiringChecked;
 
     void _checkWiring() {
-        if (!_wiringChecked) {
-            if (_gps.charsProcessed() < 10) {
-                Serial.println("WARNING: No GPS data — check wiring");
-            } else {
-                _wiringChecked = true;
-            }
+        if (_wiringChecked) return;
+
+        if (_gps.charsProcessed() < 10) {
+            Serial.println("WARNING: No GPS data — check wiring");
+        } else if (_gps.charsProcessed() > Config::GPS_MIN_CHARS && !_gps.location.isValid()) {
+            Serial.println("WARNING: GPS data flowing but no fix — check antenna/sky view");
+            _wiringChecked = true;
+        } else if (_gps.location.isValid()) {
+            _wiringChecked = true;
         }
     }
 };
@@ -81,8 +76,13 @@ public:
         pinMode(Config::IR_PIN, INPUT);
     }
 
+    // Averaged read to reduce noise on floating analog pin
     int read() const {
-        return analogRead(Config::IR_PIN);
+        long sum = 0;
+        for (int i = 0; i < Config::IR_SAMPLES; i++) {
+            sum += analogRead(Config::IR_PIN);
+        }
+        return (int)(sum / Config::IR_SAMPLES);
     }
 };
 
@@ -96,32 +96,31 @@ public:
 
     void update() {
         if (millis() - _lastRead < 1000) return;
-
-        _lastRead = millis();
-
+        _lastRead    = millis();
         _temperature = _dht.readTemperature();
         _humidity    = _dht.readHumidity();
         _valid       = !(isnan(_temperature) || isnan(_humidity));
     }
 
     float temperature() const { return _temperature; }
-    float humidity() const    { return _humidity; }
-    bool valid() const        { return _valid; }
+    float humidity()    const { return _humidity;    }
+    bool  valid()       const { return _valid;       }
 
 private:
-    DHT _dht{Config::TEMP_PIN, DHT11};
-
-    uint32_t _lastRead = 0;
-    float _temperature = NAN;
-    float _humidity    = NAN;
-    bool  _valid       = false;
+    DHT      _dht{Config::TEMP_PIN, DHT11};
+    uint32_t _lastRead    = 0;
+    float    _temperature = NAN;
+    float    _humidity    = NAN;
+    bool     _valid       = false;
 };
 
 //  GIMBAL CONTROLLER
 
 class GimbalController {
 public:
-    GimbalController() : _posX(Config::SERVO_HOME), _posY(Config::SERVO_HOME) {}
+    GimbalController() : _posX(Config::SERVO_HOME), _posY(Config::SERVO_HOME), _idx(0) {
+        memset(_buffer, 0, sizeof(_buffer));
+    }
 
     void begin() {
         _servoX.attach(Config::SERVO_X_PIN);
@@ -140,9 +139,22 @@ public:
         _write();
     }
 
+    // Fixed char buffer — avoids heap fragmentation from String on long runtimes
     void update() {
-        if (Serial.available()) {
-            handleCommand(Serial.read());
+        while (Serial.available()) {
+            char c = Serial.read();
+            if (c == '\n') {
+                _buffer[_idx] = '\0';
+                _handleLine();
+                _idx = 0;
+            } else if (c != '\r') {
+                if (_idx < Config::CMD_BUFFER_SIZE - 1) {
+                    _buffer[_idx++] = c;
+                } else {
+                    // Buffer overflow — discard and reset
+                    _idx = 0;
+                }
+            }
         }
     }
 
@@ -154,6 +166,17 @@ private:
     Servo   _servoY;
     uint8_t _posX;
     uint8_t _posY;
+    char    _buffer[Config::CMD_BUFFER_SIZE];
+    uint8_t _idx;
+
+    void _handleLine() {
+        if (_idx == 1) {
+            char cmd = _buffer[0];
+            if (cmd == 'w' || cmd == 'a' || cmd == 's' || cmd == 'd') {
+                handleCommand(cmd);
+            }
+        }
+    }
 
     void _write() {
         _servoX.write(_posX);
@@ -174,7 +197,8 @@ public:
 
     void update() {
         if (millis() - _lastPublish < Config::TELEMETRY_INTERVAL_MS) return;
-        _lastPublish = millis();
+        // Increment by interval instead of resetting to now — prevents drift under load
+        _lastPublish += Config::TELEMETRY_INTERVAL_MS;
         _publish();
     }
 
@@ -186,9 +210,10 @@ private:
     uint32_t          _lastPublish;
 
     void _publish() {
-        StaticJsonDocument<256> doc;
+        StaticJsonDocument<384> doc;
 
-        doc["ir"] = _ir.read();
+        doc["type"]    = "telemetry";
+        doc["ir"]      = _ir.read();
 
         if (_gps.locationValid()) {
             doc["lat"] = _gps.lat();
@@ -205,10 +230,10 @@ private:
         }
 
         if (_temp.valid()) {
-            doc["temp"] = _temp.temperature();
+            doc["temp"]     = _temp.temperature();
             doc["humidity"] = _temp.humidity();
         } else {
-            doc["temp"] = nullptr;
+            doc["temp"]     = nullptr;
             doc["humidity"] = nullptr;
         }
 
@@ -224,8 +249,7 @@ private:
 
 class SMTPPSystem {
 public:
-    SMTPPSystem()
-        : _telemetry(_gps, _ir, _temp, _gimbal) {}
+    SMTPPSystem() : _telemetry(_gps, _ir, _temp, _gimbal) {}
 
     void begin() {
         Serial.begin(Config::BAUD_RATE);
@@ -254,10 +278,5 @@ private:
 
 SMTPPSystem system;
 
-void setup() {
-    system.begin();
-}
-
-void loop() {
-    system.update();
-}
+void setup() { system.begin(); }
+void loop()  { system.update(); }

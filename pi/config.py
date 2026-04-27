@@ -41,3 +41,9 @@ TEMP_THRESHOLD = 40
  
 # Watch dog
 WATCHDOG_TIMEOUT = 5 # seconds
+
+#Fault Recovery
+FAULT_RECOVERY_DELAY = 10  # seconds before retry
+
+FIRE_CLASS_NAME = "fire"
+FAULT_MAX_RETRIES = 5
