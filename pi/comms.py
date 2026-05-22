@@ -1,3 +1,5 @@
+# comms
+
 import time
 import base64
 import json
@@ -11,7 +13,6 @@ import config
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
-
 
 class MQTTCommsManager:
 
@@ -27,12 +28,11 @@ class MQTTCommsManager:
         self._stop_serial = threading.Event()
         self._serial_lock = threading.Lock()
 
-        # FIX: let paho handle reconnect instead of blocking manually in callback
         self._client.reconnect_delay_set(
             min_delay=config.FIRST_RECONNECT_DELAY,
             max_delay=config.MAX_RECONNECT_DELAY
         )
-        self._client.max_inflight_messages_set(10)  # prevent QoS 1 backlog on slow connection
+        self._client.max_inflight_messages_set(10)
 
     #  Connection
 
@@ -57,10 +57,8 @@ class MQTTCommsManager:
             while not self._stop_serial.is_set():
                 try:
                     if self.ser and self.ser.in_waiting:
-                        # FIX: errors='ignore' prevents crash on corrupt ESP32 output
                         line = self.ser.readline().decode('utf-8', errors='ignore').strip()
                         if line.startswith('{'):
-                            # FIX: parse once, guard malformed JSON before callback or publish
                             try:
                                 data = json.loads(line)
                             except json.JSONDecodeError:
@@ -86,7 +84,6 @@ class MQTTCommsManager:
     def _on_connect(self, client, userdata, flags, reason_code, properties):
         if reason_code == 0:
             logger.info("Connected to MQTT broker")
-            # FIX: explicit QoS on subscriptions — capture must not drop
             client.subscribe(config.TOPIC_GIMBAL, qos=0)
             client.subscribe(config.TOPIC_CAPTURE, qos=1)
             logger.info(f"Subscribed to {config.TOPIC_GIMBAL} and {config.TOPIC_CAPTURE}")
@@ -94,7 +91,6 @@ class MQTTCommsManager:
             logger.error(f"Failed to connect, code {reason_code}")
 
     def _on_disconnect(self, client, userdata, flags, reason_code, properties):
-        # FIX: no blocking loop — reconnect_delay_set handles auto-reconnect
         logger.warning(f"Disconnected: {reason_code} — paho will retry")
 
     def _on_message(self, client, userdata, msg):
@@ -111,7 +107,6 @@ class MQTTCommsManager:
     #  Publishing Methods
 
     def publish_sensors(self, sensor_data: str):
-        # QoS 0 — sensors can drop, not critical
         info = self._client.publish(config.TOPIC_SENSORS, sensor_data, qos=0)
         if info.rc != mqtt_client.MQTT_ERR_SUCCESS:
             logger.error("Sensor publish failed")
@@ -124,7 +119,6 @@ class MQTTCommsManager:
             return
         with open(image_path, "rb") as f:
             encoded = base64.b64encode(f.read()).decode()
-        # FIX: QoS 1 — images shouldn't silently drop
         info = self._client.publish(config.TOPIC_IMAGE, encoded, qos=1)
         info.wait_for_publish()
         if info.rc != mqtt_client.MQTT_ERR_SUCCESS:
@@ -139,13 +133,23 @@ class MQTTCommsManager:
             "timestamp":   int(time.time()),
             "sensor_data": sensor_data,
         })
-        # FIX: QoS 1 — alerts shouldn't silently drop
         info = self._client.publish(config.TOPIC_ALERT, payload, qos=1)
         info.wait_for_publish()
         if info.rc != mqtt_client.MQTT_ERR_SUCCESS:
             logger.error("Alert publish failed")
         else:
             logger.info(f"Alert published: {status}")
+
+    def publish_drone_status(self, drone_status):
+        payload = json.dumps({
+            "drone_status":      drone_status,
+        })
+        info = self._client.publish(config.TOPIC_STATUS, payload, qos=1)
+        info.wait_for_publish()
+        if info.rc != mqtt_client.MQTT_ERR_SUCCESS:
+            logger.error("Drone Status publish failed")
+        else:
+            logger.info(f"Drone Status published: {drone_status}")
 
     def send_gimbal(self, cmd: str):
         self._client.publish(config.TOPIC_GIMBAL, cmd, qos=0)

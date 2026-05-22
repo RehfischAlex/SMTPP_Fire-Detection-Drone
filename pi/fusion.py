@@ -1,4 +1,6 @@
-from fire_system_OOP import FireDetectionSystem
+# fusion.py
+
+from fire_system_SM import FireDetectionSystem
 import config
 
 class FusionSystem(FireDetectionSystem):

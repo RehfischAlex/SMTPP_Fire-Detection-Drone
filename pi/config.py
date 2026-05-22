@@ -10,6 +10,7 @@ TOPIC_IMAGE = "fire/image/smtpp"
 TOPIC_ALERT = "fire/alert/smtpp"
 TOPIC_GIMBAL = "fire/gimbal/smtpp"
 TOPIC_CAPTURE = "fire/capture/smtpp"
+TOPIC_STATUS = "fire/status/smtpp"
  
 #Serial
 SERIAL_PORT = "/dev/ttyUSB0"  # update for Pi
@@ -45,5 +46,6 @@ WATCHDOG_TIMEOUT = 5 # seconds
 #Fault Recovery
 FAULT_RECOVERY_DELAY = 10  # seconds before retry
 
+#
 FIRE_CLASS_NAME = "fire"
 FAULT_MAX_RETRIES = 5

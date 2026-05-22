@@ -1,3 +1,5 @@
+# fire_system_SM.py
+
 import cv2
 import os
 import time
@@ -46,6 +48,7 @@ class FireDetectionSystem:
         self._capture_queue       = queue.Queue(maxsize=5)
         self._fps_timer           = time.time()
         self._fps_count           = 0
+        self._fault_reason        = "UNKNOWN"
 
         self.sensor_data          = {}
 
@@ -108,8 +111,11 @@ class FireDetectionSystem:
 
         self.start()
 
+    # State callbacks
+
     def on_enter_scanning(self):
         logger.info("State: SCANNING")
+        self.comms.publish_drone_status("ONLINE")
 
     def on_enter_possible_fire(self):
         logger.info("State: POSSIBLE FIRE")
@@ -122,14 +128,24 @@ class FireDetectionSystem:
         self.prev_photo_taken = time.time()
 
     def on_enter_fault(self):
-        logger.error("State: FAULT")
+        logger.error(f"State: FAULT — {self._fault_reason}")
+        self.comms.publish_drone_status(self._fault_reason)
         with self._camera_lock:
-            self.cap = None  # force camera reinitialisation on recovery
+            if self.cap is not None:
+                try:
+                    self.cap.stop()
+                except Exception:
+                    pass
+            self.cap = None
         threading.Thread(target=self._attempt_recovery, daemon=True).start()
+
+    # IR correction
 
     def correct_ir(self, frame):
         corrected = cv2.transform(frame, self.ir_correction)
         return np.clip(corrected, 0, 255).astype(np.uint8)
+
+    # ML inference
 
     def run_models(self, frame):
         cls_result = self.classify_model(frame, verbose=False)
@@ -172,7 +188,7 @@ class FireDetectionSystem:
                 with self._sensor_lock:
                     data = dict(self.sensor_data)
                     data['timestamp'] = int(time.time())
-                self._heartbeat = time.time()  # FIX: heartbeat before heavy I/O
+                self._heartbeat = time.time()
                 self.comms.publish_alert("FIRE_DETECTED", cls_conf, data)
                 self.comms.publish_image(filename)
                 self.alert_sent()
@@ -181,16 +197,23 @@ class FireDetectionSystem:
             if time.time() - self.prev_photo_taken > self.photo_cooldown:
                 self.cooldown_passed()
 
+    # Watchdog
+
     def _start_watchdog(self):
         def _watchdog():
             while True:
                 time.sleep(1)
+                if self.state == 'fault':
+                    self._heartbeat = time.time()
+                    continue
                 if time.time() - self._heartbeat > self._watchdog_timeout:
                     logger.error("Watchdog timeout — no heartbeat received")
-                    if self.state != 'fault':
-                        self.fault()
+                    self._fault_reason = "WATCHDOG_TIMEOUT"
+                    self.fault()
         t = threading.Thread(target=_watchdog, daemon=True)
         t.start()
+
+    # Capture
 
     def capture(self):
         if not self._capture_queue.full():
@@ -199,6 +222,8 @@ class FireDetectionSystem:
         else:
             logger.warning("Capture queue full, dropping request")
 
+    # Sensor update
+
     def _update_sensors(self, data):
         try:
             reading = SensorReading(**data)
@@ -206,6 +231,8 @@ class FireDetectionSystem:
                 self.sensor_data.update(reading.model_dump())
         except ValidationError as e:
             logger.error(f"Invalid sensor data received: {e}")
+
+    # Fault recovery
 
     def _attempt_recovery(self):
         time.sleep(config.FAULT_RECOVERY_DELAY)
@@ -228,7 +255,7 @@ class FireDetectionSystem:
                         break
                     except Exception as e:
                         logger.error(f"Camera recovery attempt {attempt + 1} failed: {e}")
-            time.sleep(2)  # outside lock — don't hold it during retry delay
+            time.sleep(2)
         else:
             logger.error("All recovery attempts failed — staying in fault")
             return
@@ -236,7 +263,10 @@ class FireDetectionSystem:
         self._recovering_event.set()
         self._heartbeat = time.time()
         self.recover()
+        self.comms.publish_drone_status("RECOVERED")
         logger.info("Recovered — returning to SCANNING")
+
+    # Main loop
 
     def run(self):
         self._start_watchdog()
@@ -252,14 +282,13 @@ class FireDetectionSystem:
                     time.sleep(0.1)
                     continue
 
-                # FIX: guard against models being None (camera init failed)
                 if self.classify_model is None or self.detect_model is None:
                     self._heartbeat = time.time()
                     time.sleep(0.2)
                     continue
 
                 with self._camera_lock:
-                    cap_ref = self.cap  # local ref so lock can release
+                    cap_ref = self.cap
 
                 if cap_ref is not None:
                     try:
@@ -267,6 +296,7 @@ class FireDetectionSystem:
                         frame = self.correct_ir(frame)
                     except Exception as e:
                         logger.error(f"Frame capture failed: {e}")
+                        self._fault_reason = "CAMERA_FAULT"
                         self.fault()
                         self._heartbeat = time.time()
                         time.sleep(0.5)
@@ -278,6 +308,7 @@ class FireDetectionSystem:
                             self.handle_detection(frame, cls_label, cls_conf, boxes_drawn)
                         except Exception as e:
                             logger.error(f"Model inference failed: {e}")
+                            self._fault_reason = "INFERENCE_FAULT"
                             self.fault()
                             self._heartbeat = time.time()
                             continue
@@ -285,7 +316,6 @@ class FireDetectionSystem:
                     frame = np.zeros((480, 640, 3), dtype=np.uint8)
                     time.sleep(0.1)
 
-                # FIX: drain full queue per loop to prevent backlog lag
                 while not self._capture_queue.empty():
                     self._capture_queue.get()
                     with self._camera_lock:
