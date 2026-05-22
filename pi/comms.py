@@ -1,4 +1,4 @@
-# comms
+# comms.py
 
 import time
 import base64
@@ -13,6 +13,7 @@ import config
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
+
 
 class MQTTCommsManager:
 
@@ -109,9 +110,9 @@ class MQTTCommsManager:
     def publish_sensors(self, sensor_data: str):
         info = self._client.publish(config.TOPIC_SENSORS, sensor_data, qos=0)
         if info.rc != mqtt_client.MQTT_ERR_SUCCESS:
-            logger.error("Sensor publish failed")
+            logger.error("Sensor queuing failed")
         else:
-            logger.info("Sensors published")
+            logger.info("Sensors queued")  # QoS 0 — no delivery confirmation
 
     def publish_image(self, image_path: str):
         if os.path.getsize(image_path) > 3_000_000:
@@ -120,8 +121,9 @@ class MQTTCommsManager:
         with open(image_path, "rb") as f:
             encoded = base64.b64encode(f.read()).decode()
         info = self._client.publish(config.TOPIC_IMAGE, encoded, qos=1)
-        info.wait_for_publish()
-        if info.rc != mqtt_client.MQTT_ERR_SUCCESS:
+        if not info.wait_for_publish(timeout=2.0):
+            logger.warning("Image publish timed out — broker may be slow")
+        elif info.rc != mqtt_client.MQTT_ERR_SUCCESS:
             logger.error("Image publish failed")
         else:
             logger.info("Image published")
@@ -134,22 +136,24 @@ class MQTTCommsManager:
             "sensor_data": sensor_data,
         })
         info = self._client.publish(config.TOPIC_ALERT, payload, qos=1)
-        info.wait_for_publish()
-        if info.rc != mqtt_client.MQTT_ERR_SUCCESS:
+        if not info.wait_for_publish(timeout=2.0):
+            logger.warning("Alert publish timed out — broker may be slow")
+        elif info.rc != mqtt_client.MQTT_ERR_SUCCESS:
             logger.error("Alert publish failed")
         else:
             logger.info(f"Alert published: {status}")
 
-    def publish_drone_status(self, drone_status):
+    def publish_drone_status(self, drone_status: str):
         payload = json.dumps({
-            "drone_status":      drone_status,
+            "drone_status": drone_status,
         })
         info = self._client.publish(config.TOPIC_STATUS, payload, qos=1)
-        info.wait_for_publish()
-        if info.rc != mqtt_client.MQTT_ERR_SUCCESS:
-            logger.error("Drone Status publish failed")
+        if not info.wait_for_publish(timeout=2.0):
+            logger.warning("Drone status publish timed out — broker may be slow")
+        elif info.rc != mqtt_client.MQTT_ERR_SUCCESS:
+            logger.error("Drone status publish failed")
         else:
-            logger.info(f"Drone Status published: {drone_status}")
+            logger.info(f"Drone status published: {drone_status}")
 
     def send_gimbal(self, cmd: str):
         self._client.publish(config.TOPIC_GIMBAL, cmd, qos=0)
