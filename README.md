@@ -23,6 +23,12 @@ SMTPP is a fire detection payload designed to be mounted on a drone. It fuses co
 
 The system runs across three devices: a **Raspberry Pi 5** running the ML pipeline and state machine, an **ESP32** handling all hardware I/O and sensor telemetry, and a **desktop backend** for operator monitoring and control — all connected over MQTT.
 
+In plain terms: this is a drone-mounted system that watches for fires from the air. It runs a camera and heat sensors, confirms a fire is real (not sunlight or a reflection), then sends an alert with GPS coordinates back to a ground operator, all in real time, without a person watching the footage.
+
+<div align="center">
+<img src=""C:\Users\Alex\OneDrive\Pictures\20260625_151349.jpg"" alt="SMTPP drone payload mounted for testing" width="600">
+</div>
+
 ---
 
 ## Architecture
