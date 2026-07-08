@@ -1,4 +1,4 @@
-[README.md](https://github.com/user-attachments/files/28141427/README.md)
+<img width="4000" height="3000" alt="20260625_151349" src="https://github.com/user-attachments/assets/c2e81226-c46a-452d-b507-5c44d1c33d21" />[README.md](https://github.com/user-attachments/files/28141427/README.md)
 <div align="center">
 
 # SMTPP — Airborne Fire Detection Payload
@@ -26,7 +26,7 @@ The system runs across three devices: a **Raspberry Pi 5** running the ML pipeli
 In plain terms: this is a drone-mounted system that watches for fires from the air. It runs a camera and heat sensors, confirms a fire is real (not sunlight or a reflection), then sends an alert with GPS coordinates back to a ground operator, all in real time, without a person watching the footage.
 
 <div align="center">
-<img src=""C:\Users\Alex\OneDrive\Pictures\20260625_151349.jpg"" alt="SMTPP drone payload mounted for testing" width="600">
+<<img width="4000" height="3000" alt="20260625_151349" src="https://github.com/user-attachments/assets/a830957d-6216-418a-b559-216a0af325af" />>
 </div>
 
 ---
