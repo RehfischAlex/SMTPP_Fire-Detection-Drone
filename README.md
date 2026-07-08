@@ -1,6 +1,3 @@
-<img width="4000" height="3000" alt="20260625_151349" src="https://github.com/user-attachments/assets/c2e81226-c46a-452d-b507-5c44d1c33d21" />[README.md](https://github.com/user-attachments/files/28141427/README.md)
-<div align="center">
-
 # SMTPP — Airborne Fire Detection Payload
 
 **Real-time fire detection for drone platforms using YOLOv8, embedded sensor fusion, and MQTT telemetry**
